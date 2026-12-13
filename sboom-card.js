@@ -34,7 +34,7 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.3.0-beta.3";
+const CARD_VERSION = "0.3.0-beta.4";
 const pairSupport =
   typeof SboomFeedBase.prototype.targetFields === "function" &&
   typeof SboomFeedBase.targetOptions === "function" &&
@@ -248,7 +248,9 @@ class SboomCardEditor extends LitElement {
           color: var(--sb-ink-dim);
         }
         select {
-          appearance: none;
+          min-height: var(--sb-button-height, 36px);
+          min-width: 0;
+          max-width: 100%;
           background: var(--sb-elev);
           color: var(--sb-ink);
           border: 1px solid var(--sb-line);
@@ -501,6 +503,8 @@ class SboomCard extends SboomFeedBase {
   }
 
   _togglePicker(e) {
+    if (super._togglePicker) return super._togglePicker(e);
+    // Совместимость с версией SBoom до общего меню.
     e?.stopPropagation();
     this._picker = !this._picker;
     if (this._picker) {
@@ -513,6 +517,7 @@ class SboomCard extends SboomFeedBase {
   }
 
   _selectDevice(entryId, pairId) {
+    this._closePicker?.();
     this._picker = false;
     if (
       (entryId || null) !== this._entryId ||
@@ -609,7 +614,7 @@ class SboomCard extends SboomFeedBase {
             ),
             var(--sb-elev);
           box-shadow:
-            0 26px 64px -24px rgba(0, 0, 0, 0.65),
+            0 12px 30px -18px rgba(0, 0, 0, 0.48),
             inset 0 0 0 1px rgba(255, 255, 255, 0.06);
         }
 
@@ -685,13 +690,15 @@ class SboomCard extends SboomFeedBase {
           gap: 9px;
           max-width: 100%;
           border: none;
-          background: rgba(0, 0, 0, 0.3);
+          min-height: var(--sb-head-height, 44px);
+          background: var(--sb-frost, rgba(12, 15, 21, 0.62));
+          box-shadow: var(--sb-frost-edge);
           backdrop-filter: blur(8px);
           -webkit-backdrop-filter: blur(8px);
           color: #fff;
           font: inherit;
           font-weight: 600;
-          font-size: 14px;
+          font-size: 13px;
           padding: 7px 12px;
           border-radius: 999px;
           cursor: default;
@@ -701,7 +708,7 @@ class SboomCard extends SboomFeedBase {
           transition: background 0.15s ease;
         }
         .brand.switch:hover {
-          background: rgba(0, 0, 0, 0.46);
+          background: rgba(12, 15, 21, 0.78);
         }
         .brand:focus-visible {
           outline: 2px solid #fff;
@@ -714,8 +721,13 @@ class SboomCard extends SboomFeedBase {
           text-overflow: ellipsis;
         }
         .brand .chev {
-          opacity: 0.7;
-          font-size: 10px;
+          flex: none;
+          width: 18px;
+          height: 18px;
+          opacity: 0.88;
+        }
+        .brand[aria-expanded="true"] .chev {
+          transform: rotate(180deg);
         }
         .dot {
           width: 8px;
@@ -733,7 +745,8 @@ class SboomCard extends SboomFeedBase {
           position: absolute;
           top: calc(100% + 6px);
           left: 0;
-          width: min(260px, 82vw);
+          box-sizing: border-box;
+          width: min(268px, 82vw);
           max-height: 220px;
           overflow-y: auto;
           overflow-wrap: anywhere;
@@ -756,15 +769,24 @@ class SboomCard extends SboomFeedBase {
           color: #f0f1f5;
           font: inherit;
           font-size: 13px;
+          min-height: 40px;
           text-align: left;
           padding: 9px 10px;
           border-radius: 9px;
           cursor: pointer;
         }
+        .menu button[aria-checked="false"] .dot {
+          background: rgba(255, 255, 255, 0.32);
+          box-shadow: none;
+        }
+        .menu button:focus-visible {
+          outline: 2px solid #fff;
+          outline-offset: -2px;
+        }
         .menu button:hover {
           background: rgba(255, 255, 255, 0.1);
         }
-        .menu button[aria-current="true"] {
+        .menu button[aria-checked="true"] {
           background: rgba(255, 255, 255, 0.15);
           font-weight: 600;
         }
@@ -779,12 +801,14 @@ class SboomCard extends SboomFeedBase {
         .browse-btn {
           appearance: none;
           border: none;
-          background: rgba(0, 0, 0, 0.3);
+          min-height: var(--sb-head-height, 44px);
+          background: var(--sb-frost, rgba(12, 15, 21, 0.62));
+          box-shadow: var(--sb-frost-edge);
           backdrop-filter: blur(8px);
           -webkit-backdrop-filter: blur(8px);
           color: rgba(255, 255, 255, 0.82);
           font: inherit;
-          font-size: 12px;
+          font-size: 13px;
           font-weight: 600;
           padding: 6px 12px;
           border-radius: 999px;
@@ -794,11 +818,12 @@ class SboomCard extends SboomFeedBase {
             color 0.15s ease;
         }
         .browse-btn:hover {
-          background: rgba(0, 0, 0, 0.46);
+          background: rgba(12, 15, 21, 0.78);
           color: #fff;
         }
         .browse-btn[aria-pressed="true"] {
-          color: var(--sb-glow);
+          color: #fff;
+          box-shadow: inset 0 0 0 1px var(--sb-glow);
         }
         .browse-btn:focus-visible {
           outline: 2px solid #fff;
@@ -807,23 +832,35 @@ class SboomCard extends SboomFeedBase {
         .music {
           display: inline-flex;
           border-radius: 999px;
-          background: rgba(8, 8, 12, 0.62);
+          background: var(--sb-frost, rgba(12, 15, 21, 0.62));
+          box-shadow: var(--sb-frost-edge);
+          backdrop-filter: blur(12px);
         }
         .music button {
           display: inline-flex;
           align-items: center;
           justify-content: center;
           gap: 6px;
-          min-height: 44px;
+          min-height: var(--sb-head-height, 44px);
           min-width: 44px;
           border: 0;
           border-radius: inherit;
           background: transparent;
+          box-shadow: none;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
           color: white;
           cursor: pointer;
           font: inherit;
           font-size: 13px;
           font-weight: 600;
+        }
+        .music .browse-btn {
+          border-radius: 999px 0 0 999px;
+        }
+        .music button:focus-visible {
+          outline: 2px solid white;
+          outline-offset: -3px;
         }
         .music button:hover,
         .music button:focus-visible {
@@ -832,6 +869,12 @@ class SboomCard extends SboomFeedBase {
         .music .collapse {
           border-left: 1px solid rgba(255, 255, 255, 0.28);
           border-radius: 0 999px 999px 0;
+        }
+        .music .collapse svg {
+          width: 18px;
+          height: 18px;
+          stroke-linecap: round;
+          stroke-linejoin: round;
         }
         .music .collapse[aria-expanded="true"] svg {
           transform: rotate(180deg);
@@ -846,6 +889,9 @@ class SboomCard extends SboomFeedBase {
           }
         }
         @container (max-width: 360px) {
+          .stage.pair .music .browse-btn {
+            padding-inline: 8px;
+          }
           .stage.pair .brand {
             padding-inline: 8px;
             gap: 5px;
@@ -875,7 +921,7 @@ class SboomCard extends SboomFeedBase {
             to top,
             rgba(8, 8, 12, 0.78) 0%,
             rgba(8, 8, 12, 0.5) 60%,
-            rgba(8, 8, 12, 0.22) 100%
+            rgba(8, 8, 12, 0.48) 100%
           );
           backdrop-filter: blur(18px) saturate(1.6);
           -webkit-backdrop-filter: blur(18px) saturate(1.6);
@@ -899,13 +945,13 @@ class SboomCard extends SboomFeedBase {
         }
         /* idle: контролы+громкость сворачиваются, стекло приседает — обложка
            виднее (как в панели). .stage держит высоту → без reflow дашборда. */
-        .stage.idle sboom-controls {
+        .stage.idle:not(:focus-within) sboom-controls {
           max-height: 0;
           opacity: 0;
           margin-top: 0;
           pointer-events: none;
         }
-        .stage.idle .glass {
+        .stage.idle:not(:focus-within) .glass {
           padding-bottom: 12px;
           opacity: 0.92;
         }
@@ -956,7 +1002,7 @@ class SboomCard extends SboomFeedBase {
           backdrop-filter: blur(18px) saturate(1.4);
           -webkit-backdrop-filter: blur(18px) saturate(1.4);
           box-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.6);
-          padding: 12px 14px 14px;
+          padding: 4px 6px 12px;
           max-height: 62vh;
           overflow: auto;
         }
@@ -972,7 +1018,7 @@ class SboomCard extends SboomFeedBase {
         @media (max-width: 480px) {
           .stage {
             aspect-ratio: 4 / 5;
-            min-height: 300px;
+            min-height: 370px;
           }
           .glass {
             padding: 14px 16px;
@@ -1037,7 +1083,7 @@ class SboomCard extends SboomFeedBase {
 
           <!-- .head (z3): picker/dot слева, каталог + version справа -->
           <div class="head">
-            <div class="picker">
+            <div class="picker" @keydown=${this._onPickerKey}>
               <button
                 class="brand ${multi ? "switch" : ""}"
                 aria-haspopup=${multi ? "menu" : nothing}
@@ -1045,17 +1091,38 @@ class SboomCard extends SboomFeedBase {
                 @click=${multi ? this._togglePicker : nothing}
               >
                 <span class="dot ${connected ? "" : "off"}"></span>
-                <span class="nm">${this._deviceName}</span>
-                ${multi ? html`<span class="chev">▾</span>` : nothing}
+                <span class="nm" title=${this._deviceName}
+                  >${this._deviceName}</span
+                >
+                ${
+                  multi
+                    ? html`<svg
+                        class="chev"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>`
+                    : nothing
+                }
               </button>
               ${
                 this._picker && multi
-                  ? html`<div class="menu" role="menu">
+                  ? html`<div
+                      class="menu"
+                      role="menu"
+                      aria-label="Выбор устройства"
+                    >
                       ${targets.map(
                         (d) =>
                           html`<button
                             role="menuitemradio"
-                            aria-current=${
+                            aria-checked=${
                               targetKey(d) === selected ? "true" : "false"
                             }
                             @click=${() => this._selectDevice(d.entry_id, d.pair_id)}
@@ -1112,7 +1179,7 @@ class SboomCard extends SboomFeedBase {
                           stroke-width="2"
                           aria-hidden="true"
                         >
-                          <path d="m5 9 7 7 7-7"></path>
+                          <path d="m6 9 6 6 6-6"></path>
                         </svg>
                       </button>
                     </div>`

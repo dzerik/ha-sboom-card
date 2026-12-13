@@ -102,6 +102,7 @@ function fixture({ legacy = false, www } = {}) {
     nothing: null,
     CustomEvent,
     tokens: [],
+    choiceStyles: "",
     customElements: {
       get: (name) => elements.get(name),
       define: (name, cls) => elements.set(name, cls),

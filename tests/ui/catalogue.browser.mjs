@@ -14,7 +14,7 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
 });
 
-async function check(width, height, theme) {
+async function check(width, height, theme, panel = false) {
   const page = await browser.newPage({
     viewport: { width, height },
     colorScheme: theme,
@@ -51,71 +51,111 @@ async function check(width, height, theme) {
     });
   });
   await page.goto("https://sboom.test/");
-  await page.evaluate(async (pair_id) => {
-    await import("/card.js");
-    const devices = [
-      { entry_id: "L", name: "Гостиная" },
-      { entry_id: "R", name: "Гостиная" },
-    ];
-    const members = [
-      { entry_id: "L", channel: "left" },
-      { entry_id: "R", channel: "right" },
-    ];
-    const track = {
-      track_id: "42",
-      title: "Сейчас играет",
-      playing: true,
-      duration: 160,
-    };
-    const stereo = {
-      members,
-      source_entry_id: "R",
-      stereo_pair_status: "confirmed",
-      stereo_playback_blocked: true,
-      stereo_playback_block_reason: "Пара воспроизводит музыку",
-      channel_volumes: { left: 21, right: 23 },
-      replace_track_id: "42",
-    };
-    const state = { pair_id, connected: true, stereo, track };
-    window.calls = [];
-    window.card = document.createElement("sboom-card");
-    card.setConfig({ pair_id });
-    card.hass = {
-      user: { id: "local" },
-      entities: {},
-      devices: {},
-      states: {},
-      connection: {
-        subscribeMessage: async (cb) => {
-          cb(state);
-          return () => {};
+  await page.evaluate(
+    async ({ pair_id, panel }) => {
+      await import(panel ? "/sboom_panel/sboom-panel.js" : "/card.js");
+      const devices = [
+        { entry_id: "L", name: "Гостиная", serial: "test" },
+        { entry_id: "R", name: "Гостиная" },
+      ];
+      const members = [
+        { entry_id: "L", channel: "left" },
+        { entry_id: "R", channel: "right" },
+      ];
+      const track = {
+        track_id: "42",
+        title: "Сейчас играет",
+        playing: true,
+        duration_sec: 160,
+        position_sec: 42,
+        artists: ["Исполнитель"],
+      };
+      const stereo = {
+        members,
+        source_entry_id: "R",
+        stereo_pair_status: "confirmed",
+        stereo_playback_blocked: true,
+        stereo_playback_block_reason: "Пара воспроизводит музыку",
+        shared_volume: true,
+        replace_track_id: "42",
+      };
+      const state = {
+        pair_id,
+        connected: true,
+        stereo,
+        track,
+        state: { volume_percent: 21 },
+      };
+      window.calls = [];
+      window.card = document.createElement(
+        panel ? "sboom-panel" : "sboom-card",
+      );
+      if (!panel) card.setConfig({ pair_id });
+      card.hass = {
+        user: { id: "local" },
+        entities: {
+          "select.eq": { device_id: "speaker", platform: "sberhome" },
         },
-      },
-      callWS: async (message) => {
-        calls.push(message);
-        switch (message.type) {
-          case "sboom/devices":
-            return {
-              devices,
-              pairs: [{ pair_id, members, name: "Зал", can_start: false }],
-            };
-          case "sboom/state":
-            return state;
-          case "sboom/queue":
-            return { queue: [{ track_id: "51", title: "В очереди" }] };
-          case "sboom/history":
-            return {
-              items: [{ kind: "track", id: "52", title: "Из истории" }],
-            };
-          case "sboom/search":
-            return { tracks: [{ id: "53", title: "Найденный трек" }] };
-          default:
-            return { success: true };
-        }
-      },
-    };
-    document.body.appendChild(card);
-  }, pairId);
+        devices: { speaker: { identifiers: [["sber_speaker", "test"]] } },
+        states: {
+          "select.eq": {
+            state: "Рок",
+            attributes: {
+              eq_group: "audio",
+              eq_role: "preset",
+              options: ["Рок", "Джаз", "Классика"],
+            },
+          },
+        },
+        connection: {
+          subscribeMessage: async (cb, msg) => {
+            cb(
+              msg.entry_id
+                ? {
+                    entry_id: msg.entry_id,
+                    connected: true,
+                    state: state.state,
+                    track,
+                  }
+                : state,
+            );
+            return () => {};
+          },
+        },
+        callWS: async (message) => {
+          calls.push(message);
+          switch (message.type) {
+            case "sboom/devices":
+              return {
+                devices,
+                pairs: [{ pair_id, members, name: "Зал", can_start: false }],
+              };
+            case "sboom/state":
+              return message.entry_id
+                ? {
+                    entry_id: message.entry_id,
+                    connected: true,
+                    state: state.state,
+                    track,
+                  }
+                : state;
+            case "sboom/queue":
+              return { queue: [{ track_id: "51", title: "В очереди" }] };
+            case "sboom/history":
+              return {
+                items: [{ kind: "track", id: "52", title: "Из истории" }],
+              };
+            case "sboom/search":
+              return { tracks: [{ id: "53", title: "Найденный трек" }] };
+            default:
+              return { success: true };
+          }
+        },
+      };
+      document.body.appendChild(card);
+    },
+    { pair_id: pairId, panel },
+  );
   const search = page.getByRole("searchbox");
   const button = (name) => page.getByRole("button", { name, exact: true });
   await search.waitFor();
@@ -141,61 +181,51 @@ async function check(width, height, theme) {
   );
   assert.equal(
     await page.getByRole("slider", { name: /Громкость/ }).count(),
-    2,
+    1,
   );
   if (process.env.SBOOM_SCREENSHOTS)
     await page.screenshot({
-      path: resolve(process.env.SBOOM_SCREENSHOTS, "card-" + width + ".png"),
+      path: resolve(
+        process.env.SBOOM_SCREENSHOTS,
+        (panel ? "panel-" : "card-") + width + ".png",
+      ),
       fullPage: true,
     });
   await page
-    .getByRole("slider", { name: "Громкость левой колонки" })
+    .getByRole("slider", { name: "Громкость стереопары" })
     .press("ArrowRight");
-  await page
-    .getByRole("slider", { name: "Громкость правой колонки" })
-    .press("ArrowLeft");
-  const volume = await page.evaluate(() =>
-    calls.filter((m) => m.action === "volume"),
-  );
+  await button("Следующий трек").click();
+  await button("Предыдущий трек").click();
   assert.deepEqual(
-    volume.map((m) => [m.channel, m.value, m.pair_id]),
+    await page.evaluate(() => calls.filter((m) => m.type === "sboom/command")),
     [
-      ["left", 22, pairId],
-      ["right", 22, pairId],
+      { type: "sboom/command", action: "volume", value: 22, pair_id: pairId },
+      { type: "sboom/command", action: "next", pair_id: pairId },
+      { type: "sboom/command", action: "prev", pair_id: pairId },
     ],
   );
-  await button("Свернуть каталог").click();
-  assert.equal(await search.count(), 0);
-  await page.locator(".music .browse-btn").click();
-  await search.waitFor();
-  const box = await search.boundingBox();
-  assert.ok(box.y >= 0 && box.y + box.height <= height);
+  if (!panel) {
+    await button("Свернуть каталог").click();
+    assert.equal(await search.count(), 0);
+    await page.locator(".music .browse-btn").click();
+    await search.waitFor();
+    const box = await search.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height);
+  }
   await button("История").click();
   await page.getByText("Из истории", { exact: true }).click();
-  await button("Отмена").click();
-  assert.equal(
-    await page.evaluate(
-      () => calls.filter((m) => m.type === "sboom/play").length,
-    ),
-    0,
-  );
   await button("Очередь").click();
   await button("В очереди").click();
-  await button("Отмена").click();
-  assert.equal(
-    await page.evaluate(
-      () => calls.filter((m) => m.type === "sboom/play").length,
-    ),
-    0,
-  );
   await search.fill("Поиск");
   await button("Найденный трек").click();
-  await button("Пауза и запуск").click();
   const calls = await page.evaluate(() => window.calls);
   const launches = calls.filter((m) => m.type === "sboom/play");
-  assert.equal(launches.length, 1);
-  assert.equal(launches[0].content_id, "53");
-  assert.equal(launches[0].replace_track_id, "42");
+  assert.deepEqual(
+    launches.map((m) => m.content_id),
+    ["52", "51", "53"],
+  );
+  assert.ok(launches.every((m) => m.replace_track_id === "42"));
+  assert.ok(calls.every((m) => m.action !== "pause"));
   for (const request of calls.filter((m) =>
     ["sboom/queue", "sboom/history", "sboom/play", "sboom/command"].includes(
       m.type,
@@ -204,6 +234,81 @@ async function check(width, height, theme) {
     assert.equal(request.pair_id, pairId);
     assert.equal("entry_id" in request, false);
   }
+  const picker = page.locator(".brand.switch");
+  const heightOf = (el) => el.evaluate((e) => e.getBoundingClientRect().height);
+  assert.equal(await heightOf(picker), 44);
+  if (!panel)
+    assert.equal(await heightOf(page.locator(".music .browse-btn")), 44);
+  await picker.press("ArrowDown");
+  await page.getByRole("menu").waitFor();
+  assert.equal(
+    await page.getByRole("menuitemradio", { checked: true }).count(),
+    1,
+  );
+  assert.ok(
+    await page
+      .getByRole("menuitemradio")
+      .first()
+      .evaluate((e) => e.matches(":focus")),
+  );
+  if (process.env.SBOOM_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve(
+        process.env.SBOOM_SCREENSHOTS,
+        (panel ? "panel" : "card") + "-picker-" + width + ".png",
+      ),
+      fullPage: true,
+    });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("menu").count(), 0);
+  assert.ok(await picker.evaluate((e) => e.matches(":focus")));
+  await picker.click();
+  await page.getByRole("menuitemradio").nth(1).click();
+  await page.getByRole("slider", { name: "Громкость", exact: true }).waitFor();
+  await page.clock.fastForward(3500);
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  const top = await page.locator(".head").boundingBox();
+  const glass = await page.locator(".glass").boundingBox();
+  assert.ok(top.y + top.height - 14 <= glass.y, "header overlaps player");
+  if (panel) {
+    const eq = button("Звук колонки");
+    await eq.waitFor();
+    await eq.press("Enter");
+    await button("Рок").waitFor();
+    const bluetooth = page.locator("sboom-bluetooth summary");
+    assert.equal(await heightOf(eq), await heightOf(bluetooth));
+    assert.equal(
+      await heightOf(button("Рок")),
+      await heightOf(button("История")),
+    );
+    await bluetooth.press("Space");
+    await button("Начать сопряжение").waitFor();
+    assert.equal(
+      await heightOf(button("Найти устройства")),
+      await heightOf(button("История")),
+    );
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    if (process.env.SBOOM_SCREENSHOTS)
+      await page.screenshot({
+        path: resolve(
+          process.env.SBOOM_SCREENSHOTS,
+          "settings-" + width + ".png",
+        ),
+        fullPage: true,
+      });
+  } else if (process.env.SBOOM_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve(process.env.SBOOM_SCREENSHOTS, "single-" + width + ".png"),
+      fullPage: true,
+    });
   assert.deepEqual(errors, []);
   console.log("OK", width, height, theme);
   await page.close();
@@ -212,6 +317,8 @@ async function check(width, height, theme) {
 try {
   await check(450, 840, "light");
   await check(320, 640, "dark");
+  await check(1280, 900, "dark", true);
+  await check(360, 800, "light", true);
 } finally {
   await browser.close();
 }
