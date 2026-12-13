@@ -89,6 +89,7 @@ async function check(width, height, theme, panel = false) {
         state: { volume_percent: 21 },
       };
       window.calls = [];
+      window.eqCalls = [];
       window.card = document.createElement(
         panel ? "sboom-panel" : "sboom-card",
       );
@@ -98,9 +99,34 @@ async function check(width, height, theme, panel = false) {
         user: { id: "local" },
         entities: {
           "select.eq": { device_id: "speaker", platform: "sberhome" },
+          "select.stereo": { device_id: "pair", platform: "sberhome" },
+          "select.other": { device_id: "other", platform: "sberhome" },
         },
-        devices: { speaker: { identifiers: [["sber_speaker", "test"]] } },
+        devices: {
+          speaker: { identifiers: [["sber_speaker", "test"]] },
+          pair: { identifiers: [["sber_stereo_pair", pair_id]] },
+          other: { identifiers: [["sber_stereo_pair", "another"]] },
+        },
+        callService: async (domain, service, data) => {
+          window.eqCalls.push({ domain, service, data });
+        },
         states: {
+          "select.stereo": {
+            state: "Ровный",
+            attributes: {
+              eq_group: "equalizer",
+              eq_role: "preset",
+              options: ["Ровный", "Басы"],
+            },
+          },
+          "select.other": {
+            state: "Голос",
+            attributes: {
+              eq_group: "equalizer",
+              eq_role: "preset",
+              options: ["Голос"],
+            },
+          },
           "select.eq": {
             state: "Рок",
             attributes: {
@@ -257,6 +283,19 @@ async function check(width, height, theme, panel = false) {
       .filter((m) => !["mute", "find_remote"].includes(m.action))
       .every((m) => m.track_id === "42"),
   );
+  const pairSound = button("Звук стереопары");
+  assert.equal(await pairSound.count(), 1);
+  await pairSound.click();
+  assert.equal(await button("Голос").count(), 0);
+  await button("Басы").click();
+  assert.deepEqual(await page.evaluate(() => window.eqCalls), [
+    {
+      domain: "select",
+      service: "select_option",
+      data: { entity_id: "select.stereo", option: "Басы" },
+    },
+  ]);
+  await pairSound.click();
   const leftChannel = page
     .locator("sboom-stereo")
     .getByRole("button", { name: /Левый канал/ });

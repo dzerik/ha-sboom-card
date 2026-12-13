@@ -34,7 +34,7 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.3.0";
+const CARD_VERSION = "0.3.1";
 const pairSupport =
   typeof SboomFeedBase.prototype.targetFields === "function" &&
   typeof SboomFeedBase.targetOptions === "function" &&
@@ -1260,9 +1260,13 @@ class SboomCard extends SboomFeedBase {
 
         <!-- эквалайзер/настройки колонки (сам скрывается, если их нет) -->
         ${
-          ready && this._entryId && this._showEqualizer
+          ready &&
+          this._showEqualizer &&
+          (this._entryId ||
+            (this._pairId && customElements.get("sboom-stereo")))
             ? html`<sboom-equalizer
                 .hass=${this.hass}
+                .pairId=${this._pairId}
                 .serial=${this._serial}
               ></sboom-equalizer>`
             : nothing
