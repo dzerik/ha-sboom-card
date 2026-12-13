@@ -34,7 +34,7 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.3.0-beta.4";
+const CARD_VERSION = "0.3.0-beta.5";
 const pairSupport =
   typeof SboomFeedBase.prototype.targetFields === "function" &&
   typeof SboomFeedBase.targetOptions === "function" &&
@@ -399,12 +399,8 @@ class SboomCard extends SboomFeedBase {
   }
 
   _onSeek(event) {
-    if (
-      this.isConnected === false ||
-      this._pairId ||
-      !this._readyTarget?.entry_id
-    )
-      return;
+    if (this.isConnected === false || !this._readyTarget) return;
+    if (this._pairId && !this._state?.stereo?.control_track_id) return;
     return super._onSeek(event);
   }
 
@@ -621,7 +617,7 @@ class SboomCard extends SboomFeedBase {
         .stage.pair {
           aspect-ratio: auto;
           padding-top: 72px;
-          min-height: 340px;
+          min-height: 396px;
           max-height: none;
         }
         .stage.pair sboom-controls {
@@ -990,18 +986,7 @@ class SboomCard extends SboomFeedBase {
         }
         .browse-inner {
           scroll-margin-top: calc(var(--header-height, 56px) + 10px);
-          border: 1px solid var(--sb-line);
-          border-radius: var(--sb-radius);
-          background:
-            radial-gradient(
-              120% 120% at 12% 0%,
-              var(--sb-glow-soft),
-              transparent 55%
-            ),
-            var(--sb-elev);
-          backdrop-filter: blur(18px) saturate(1.4);
-          -webkit-backdrop-filter: blur(18px) saturate(1.4);
-          box-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.6);
+          border-top: 1px solid var(--sb-line);
           padding: 4px 6px 12px;
           max-height: 62vh;
           overflow: auto;
@@ -1226,6 +1211,8 @@ class SboomCard extends SboomFeedBase {
               ? html`<sboom-stereo
                   .hass=${this.hass}
                   .stereo=${stereo}
+                  .connected=${!!connected}
+                  .showEqualizer=${this._showEqualizer}
                   .devices=${this._devices}
                 ></sboom-stereo>`
               : html`<div class="error" role="status">

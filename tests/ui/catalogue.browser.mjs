@@ -77,9 +77,11 @@ async function check(width, height, theme, panel = false) {
         stereo_playback_blocked: true,
         stereo_playback_block_reason: "Пара воспроизводит музыку",
         shared_volume: true,
+        control_track_id: "42",
         replace_track_id: "42",
       };
       const state = {
+        version: "0.42.0-beta.9",
         pair_id,
         connected: true,
         stereo,
@@ -91,6 +93,7 @@ async function check(width, height, theme, panel = false) {
         panel ? "sboom-panel" : "sboom-card",
       );
       if (!panel) card.setConfig({ pair_id });
+      else card.panel = { config: { version: "0" } };
       card.hass = {
         user: { id: "local" },
         entities: {
@@ -172,8 +175,19 @@ async function check(width, height, theme, panel = false) {
     await page
       .locator("sboom-controls")
       .evaluate((el) => getComputedStyle(el).opacity),
-    "1",
+    panel ? "0" : "1",
   );
+  if (panel) {
+    assert.equal(await page.locator(".version").innerText(), "v0.42.0-beta.9");
+    await page.locator(".player").hover();
+    await page.clock.fastForward(300);
+    assert.equal(
+      await page
+        .locator("sboom-controls")
+        .evaluate((el) => getComputedStyle(el).opacity),
+      "1",
+    );
+  }
   assert.ok(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -204,6 +218,72 @@ async function check(width, height, theme, panel = false) {
       { type: "sboom/command", action: "prev", pair_id: pairId },
     ],
   );
+  for (const label of [
+    "Перемешать",
+    "Повтор выключен",
+    "Лайк",
+    "Дизлайк",
+    "Скорость воспроизведения 1×",
+    "Выключить звук",
+    "Найти пульт",
+  ]) {
+    await button(label).click();
+  }
+  await page
+    .getByRole("slider", { name: "Позиция воспроизведения" })
+    .press("Home");
+  const extra = await page.evaluate(() =>
+    calls.filter((m) => m.type === "sboom/command").slice(3),
+  );
+  assert.deepEqual(
+    extra.map((m) => m.action),
+    [
+      "shuffle",
+      "repeat",
+      "like",
+      "dislike",
+      "playback_speed",
+      "mute",
+      "find_remote",
+      "seek",
+    ],
+  );
+  assert.deepEqual(
+    extra.map((m) => m.value),
+    [true, "all", undefined, undefined, 1.25, undefined, undefined, 0],
+  );
+  assert.ok(
+    extra
+      .filter((m) => !["mute", "find_remote"].includes(m.action))
+      .every((m) => m.track_id === "42"),
+  );
+  const leftChannel = page
+    .locator("sboom-stereo")
+    .getByRole("button", { name: /Левый канал/ });
+  await leftChannel.click();
+  await button("Звук колонки").waitFor();
+  await page.locator("sboom-stereo sboom-bluetooth summary").click();
+  assert.equal(
+    await page
+      .locator("sboom-stereo sboom-bluetooth")
+      .evaluate((el) => el.entryId),
+    "L",
+  );
+  await page
+    .locator("sboom-stereo")
+    .getByRole("button", { name: /Правый канал/ })
+    .click();
+  assert.equal(
+    await page
+      .locator("sboom-stereo sboom-bluetooth")
+      .evaluate((el) => el.entryId),
+    "R",
+  );
+  await page
+    .locator("sboom-stereo")
+    .getByRole("button", { name: /Правый канал/ })
+    .click();
+  assert.equal(await page.locator("sboom-stereo sboom-bluetooth").count(), 0);
   if (!panel) {
     await button("Свернуть каталог").click();
     assert.equal(await search.count(), 0);
