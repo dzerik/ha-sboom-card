@@ -31,9 +31,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "20"
-      - name: Syntax check (ES module)
-        run: |
-          cp sboom-card.js "$RUNNER_TEMP/card.mjs"
-          node --check "$RUNNER_TEMP/card.mjs"
-      - name: Prettier format check
-        run: npx --yes prettier@3 --check "sboom-card.js"
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - run: npm run lint
