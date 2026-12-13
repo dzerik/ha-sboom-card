@@ -13,7 +13,7 @@
  *
  * Конфиг карточки:
  *   type: custom:sboom-card
- *   entry_id: <config_entry колонки>   # какую колонку показывать (мультирум)
+ *   entry_id: <config_entry колонки>   # либо pair_id подтверждённой пары
  *   mode: compact | full               # full = сразу с browse
  *   show_browse: true|false            # раскрыть drill-down поиск/очередь
  *   show_equalizer: true|false         # блок эквалайзера/настроек колонки (sberhome)
@@ -34,7 +34,47 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.3.0-beta.1";
+const pairSupport =
+  typeof SboomFeedBase.prototype.targetFields === "function" &&
+  typeof SboomFeedBase.targetOptions === "function" &&
+  typeof SboomFeedBase.defaultTarget === "function";
+if (pairSupport) {
+  await import("/sboom_panel/components/sboom-stereo.js").catch(
+    () => undefined,
+  );
+}
+
+function configuredTarget(config) {
+  if ("pair_id" in config) {
+    if (
+      "entry_id" in config ||
+      typeof config.pair_id !== "string" ||
+      !/^[0-9a-f]{24}$/.test(config.pair_id)
+    ) {
+      throw new Error("Укажите только pair_id из списка стереопар SBoom.");
+    }
+    return { pair_id: config.pair_id };
+  }
+  if ("entry_id" in config) {
+    if (typeof config.entry_id !== "string" || !config.entry_id.trim()) {
+      throw new Error("Выберите колонку или удалите поле entry_id.");
+    }
+    return { entry_id: config.entry_id };
+  }
+  return null;
+}
+
+function targetKey(target) {
+  if (target.pair_id) return "pair:" + target.pair_id;
+  if (target.entry_id) return "entry:" + target.entry_id;
+  return "";
+}
+
+function targetOptions(devices, pairs) {
+  if (pairSupport) return SboomFeedBase.targetOptions(devices, pairs);
+  return devices.map((d) => ({ ...d, label: d.name }));
+}
 
 /* ────────────────────────────────────────────────────────────────────────
  * GUI-редактор конфигурации карточки (инлайн в тот же модуль — HACS ставит
@@ -47,6 +87,7 @@ class SboomCardEditor extends LitElement {
       hass: { type: Object },
       _config: { type: Object },
       _devices: { type: Array },
+      _pairs: { type: Array },
     };
   }
 
@@ -54,6 +95,7 @@ class SboomCardEditor extends LitElement {
     super();
     this._config = {};
     this._devices = [];
+    this._pairs = [];
     this._devicesLoaded = false;
   }
 
@@ -68,11 +110,26 @@ class SboomCardEditor extends LitElement {
         .callWS({ type: "sboom/devices" })
         .then((res) => {
           this._devices = res?.devices || [];
+          this._pairs = res?.pairs || [];
         })
         .catch(() => {
           this._devices = [];
+          this._pairs = [];
+          this._devicesLoaded = false;
         });
     }
+  }
+
+  _selectTarget(key) {
+    const { entry_id, pair_id, ...config } = this._config;
+    this._config = config;
+    this._emit(
+      key.startsWith("pair:")
+        ? { pair_id: key.slice(5) }
+        : key.startsWith("entry:")
+          ? { entry_id: key.slice(6) }
+          : {},
+    );
   }
 
   _emit(patch) {
@@ -88,24 +145,28 @@ class SboomCardEditor extends LitElement {
 
   render() {
     const c = this._config || {};
+    const options = targetOptions(this._devices, this._pairs);
+    const selected = targetKey(c);
     return html`
       <div class="form">
         <label class="field">
-          <span class="lbl">Колонка</span>
-          <select
-            @change=${(e) =>
-              this._emit({ entry_id: e.target.value || undefined })}
-          >
-            <option value="" ?selected=${!c.entry_id}>
-              — первая доступная —
-            </option>
-            ${this._devices.map(
+          <span class="lbl">Колонка или стереопара</span>
+          <select @change=${(e) => this._selectTarget(e.target.value)}>
+            <option value="" ?selected=${!selected}>Автовыбор</option>
+            ${
+              selected && !options.some((d) => targetKey(d) === selected)
+                ? html`<option value=${selected} selected disabled>
+                    ${c.pair_id ? "Стереопара недоступна" : "Колонка недоступна"}
+                  </option>`
+                : nothing
+            }
+            ${options.map(
               (d) =>
                 html`<option
-                  value=${d.entry_id}
-                  ?selected=${c.entry_id === d.entry_id}
+                  value=${targetKey(d)}
+                  ?selected=${selected === targetKey(d)}
                 >
-                  ${d.name}
+                  ${d.label}
                 </option>`,
             )}
           </select>
@@ -222,6 +283,9 @@ class SboomCard extends SboomFeedBase {
     this._glow = DEFAULT_GLOW;
     this._lastCover = null;
     this._picker = false;
+    this._supportsPairs = pairSupport;
+    this._pairId = null;
+    this._configured = false;
     this._mode = "compact";
     this._showBrowse = false;
     this._browseOpen = false;
@@ -251,6 +315,59 @@ class SboomCard extends SboomFeedBase {
     }, 10000);
   }
 
+  // В старом feed нет pair_id. Его автовыбор вызвал бы команду первой колонке.
+  async _ensureFeed() {
+    if (!this._configured) return;
+    if (pairSupport) return super._ensureFeed();
+    if (this._pairId) {
+      this._error =
+        "Стереопара недоступна. Обновите SBoom и перезагрузите страницу.";
+      return;
+    }
+    if (
+      !this.hass ||
+      this._checkingDevices ||
+      this._legacyRetry ||
+      this.isConnected === false
+    )
+      return;
+    if (!this._devicesLoaded) {
+      const check = (this._checkingDevices = {});
+      try {
+        const res = await this.hass.callWS({ type: "sboom/devices" });
+        if (this._checkingDevices !== check) return;
+        this._devices = res?.devices || [];
+        this._entryId ||= this._devices[0]?.entry_id;
+        if (
+          !this._entryId ||
+          !this._devices.some((d) => d.entry_id === this._entryId)
+        ) {
+          throw new Error("Колонка недоступна");
+        }
+        this._devicesLoaded = true;
+      } catch (error) {
+        if (this._checkingDevices !== check) return;
+        this._error = error.message || String(error);
+        this._legacyRetry = setTimeout(() => {
+          this._legacyRetry = null;
+          this._ensureFeed();
+        }, 5000);
+        return;
+      } finally {
+        if (this._checkingDevices === check) this._checkingDevices = null;
+      }
+    }
+    return super._ensureFeed();
+  }
+
+  _teardownFeed() {
+    clearTimeout(this._legacyRetry);
+    this._legacyRetry = null;
+    this._checkingDevices = null;
+    this._devicesLoaded = false;
+    super._teardownFeed();
+  }
+
   // ── Lovelace card API ──────────────────────────────────────────────────
   setConfig(config) {
     if (!config || typeof config !== "object") {
@@ -265,17 +382,21 @@ class SboomCard extends SboomFeedBase {
     // Эквалайзер/настройки колонки (по умолчанию показываем — компонент сам
     // скрывается, если у колонки нет эквалайзера или sberhome не установлена).
     this._showEqualizer = config.show_equalizer !== false;
-    const newEntry = config.entry_id || null;
-    if (newEntry !== this._entryId) {
-      this._entryId = newEntry;
-      // если feed уже поднят с другой колонкой — переподписаться на новую
-      if (this.hass) {
-        this._teardownFeed();
-        this._devicesLoaded = false;
-        this._state = null;
-        this._ensureFeed();
-      }
+    const target = configuredTarget(config);
+    const entryId = target?.entry_id || null;
+    const pairId = target?.pair_id || null;
+    const changed = entryId !== this._entryId || pairId !== this._pairId;
+    if (changed) {
+      this._teardownFeed();
+      if (this._configured) this._onDeviceSelected();
+      this._entryId = entryId;
+      this._pairId = pairId;
+      this._state = null;
+      this._error = "";
     }
+    this._configured = true;
+    if (changed || !target) this._ensureFeed();
+    this.requestUpdate();
   }
 
   getCardSize() {
@@ -291,9 +412,14 @@ class SboomCard extends SboomFeedBase {
     try {
       const res = await hass.callWS({ type: "sboom/devices" });
       const first = res?.devices?.[0]?.entry_id;
+      const target = pairSupport
+        ? SboomFeedBase.defaultTarget(res?.devices, res?.pairs)
+        : first
+          ? { entry_id: first }
+          : null;
       return {
         type: "custom:sboom-card",
-        ...(first ? { entry_id: first } : {}),
+        ...target,
         mode: "compact",
       };
     } catch {
@@ -307,6 +433,7 @@ class SboomCard extends SboomFeedBase {
   }
 
   _onDeviceSelected(_entryId) {
+    this._browseOpen = false;
     this._glow = DEFAULT_GLOW;
     this._lastCover = null;
   }
@@ -334,14 +461,15 @@ class SboomCard extends SboomFeedBase {
     }
   }
 
-  _selectDevice(entryId) {
+  _selectDevice(entryId, pairId) {
     this._picker = false;
-    super._selectDevice(entryId);
+    super._selectDevice(entryId, pairId);
   }
 
   get _deviceName() {
+    if (this._pairId) return this._selectedTarget?.name || "Стереопара";
     const d = this._devices.find((x) => x.entry_id === this._entryId);
-    return d?.name || "SberBoom";
+    return this._selectedTarget?.name || d?.name || "SberBoom";
   }
 
   // serial активной колонки — мост к сущностям эквалайзера sberhome
@@ -453,7 +581,7 @@ class SboomCard extends SboomFeedBase {
           display: inline-flex;
           align-items: center;
           gap: 9px;
-          max-width: 58vw;
+          max-width: 100%;
           border: none;
           background: rgba(0, 0, 0, 0.3);
           backdrop-filter: blur(8px);
@@ -503,7 +631,10 @@ class SboomCard extends SboomFeedBase {
           position: absolute;
           top: calc(100% + 6px);
           left: 0;
-          min-width: 210px;
+          width: min(260px, 82vw);
+          max-height: 220px;
+          overflow-y: auto;
+          overflow-wrap: anywhere;
           padding: 6px;
           background: rgba(20, 20, 26, 0.94);
           backdrop-filter: blur(22px);
@@ -520,7 +651,7 @@ class SboomCard extends SboomFeedBase {
           width: 100%;
           border: none;
           background: none;
-          color: var(--sb-ink);
+          color: #f0f1f5;
           font: inherit;
           font-size: 13px;
           text-align: left;
@@ -529,10 +660,11 @@ class SboomCard extends SboomFeedBase {
           cursor: pointer;
         }
         .menu button:hover {
-          background: var(--sb-elev-2);
+          background: rgba(255, 255, 255, 0.1);
         }
         .menu button[aria-current="true"] {
-          color: var(--sb-glow);
+          background: rgba(255, 255, 255, 0.15);
+          font-weight: 600;
         }
 
         /* правый кластер головы: каталог-пилюля + версия — тот же frost-рецепт */
@@ -692,7 +824,7 @@ class SboomCard extends SboomFeedBase {
             padding: 14px 16px;
           }
           .brand {
-            max-width: 52vw;
+            max-width: min(52vw, 100%);
           }
           .version {
             display: none;
@@ -717,16 +849,27 @@ class SboomCard extends SboomFeedBase {
   render() {
     const connected = this._state?.connected;
     const cover = this._state?.track?.cover_url || "";
-    const multi = this._devices.length > 1;
+    const targets = targetOptions(this._devices, this._pairs);
+    const selected = targetKey({
+      entry_id: this._entryId,
+      pair_id: this._pairId,
+    });
+    const multi =
+      targets.length > 1 ||
+      (targets.length && !targets.some((d) => targetKey(d) === selected));
+    const ready =
+      this._state &&
+      (pairSupport ? this.targetFields() : !this._pairId && this._entryId);
+    const stereo = this._state?.stereo;
     return html`
       <div
         class="root"
+        @toast=${this._onToast}
         style=${this._glow ? `--sb-glow:${this._glow}` : nothing}
       >
         <!-- immersive-карта: обложка-фон + вуаль + фрост-стекло снизу -->
         <div
           class="stage ${this._idle ? "idle" : ""}"
-          @toast=${this._onToast}
           @command-done=${this._fetchState}
           @pointermove=${this._wake}
           @pointerdown=${this._wake}
@@ -756,16 +899,16 @@ class SboomCard extends SboomFeedBase {
               ${
                 this._picker && multi
                   ? html`<div class="menu" role="menu">
-                      ${this._devices.map(
+                      ${targets.map(
                         (d) =>
                           html`<button
                             role="menuitemradio"
                             aria-current=${
-                              d.entry_id === this._entryId ? "true" : "false"
+                              targetKey(d) === selected ? "true" : "false"
                             }
-                            @click=${() => this._selectDevice(d.entry_id)}
+                            @click=${() => this._selectDevice(d.entry_id, d.pair_id)}
                           >
-                            <span class="dot"></span>${d.name}
+                            <span class="dot"></span>${d.label}
                           </button>`,
                       )}
                     </div>`
@@ -776,6 +919,7 @@ class SboomCard extends SboomFeedBase {
             <div class="head-right">
               <button
                 class="browse-btn"
+                ?disabled=${!ready}
                 aria-pressed=${String(this._browseOpen)}
                 @click=${this._toggleBrowse}
               >
@@ -796,23 +940,56 @@ class SboomCard extends SboomFeedBase {
               .state=${this._state}
               @seek=${this._onSeek}
             ></sboom-nowplaying>
-            <sboom-controls
-              .hass=${this.hass}
-              .state=${this._state}
-              .entryId=${this._entryId}
-            ></sboom-controls>
+            ${
+              ready
+                ? html`<sboom-controls
+                    .pairId=${this._pairId}
+                    .hass=${this.hass}
+                    .state=${this._state}
+                    .entryId=${this._entryId}
+                  ></sboom-controls>`
+                : nothing
+            }
           </div>
         </div>
+
+        ${
+          ready && stereo && stereo.stereo_pair_status !== "unpaired"
+            ? customElements.get("sboom-stereo")
+              ? html`<sboom-stereo
+                  .hass=${this.hass}
+                  .stereo=${stereo}
+                  .devices=${this._devices}
+                ></sboom-stereo>`
+              : html`<div class="error" role="status">
+                  ${this._selectedTarget?.label || this._deviceName}
+                  ${stereo.stereo_playback_block_reason || ""}
+                </div>`
+            : nothing
+        }
 
         <!-- browse: collapsible фрост-панель под immersive-картой -->
         <div class="browse-panel ${this._browseOpen ? "open" : ""}">
           <div class="browse-inner">
             ${
-              this._browseOpen
+              this._browseOpen && ready
                 ? html`<sboom-browse
+                    .pairId=${this._pairId}
+                    .stereo=${stereo}
                     .hass=${this.hass}
                     .entryId=${this._entryId}
                     .currentTrackId=${this._state?.track?.track_id}
+                    .historyTrackKey=${
+                      this._state?.track
+                        ? JSON.stringify([
+                            this._state.track.track_id,
+                            this._state.track.media_source,
+                            this._state.track.title,
+                            this._state.track.artists,
+                            this._state.track.playing,
+                          ])
+                        : ""
+                    }
                   ></sboom-browse>`
                 : nothing
             }
@@ -821,7 +998,7 @@ class SboomCard extends SboomFeedBase {
 
         <!-- эквалайзер/настройки колонки (сам скрывается, если их нет) -->
         ${
-          this._showEqualizer
+          ready && this._entryId && this._showEqualizer
             ? html`<sboom-equalizer
                 .hass=${this.hass}
                 .serial=${this._serial}
