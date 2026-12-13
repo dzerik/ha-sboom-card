@@ -258,7 +258,13 @@ test(
     assert.equal(l._state.track, null);
     assert.equal(p._serial, null);
     assert.equal(l._serial, "123");
+    assert.match(
+      flatten(p.render()),
+      new RegExp(`<sboom-equalizer[^>]*\\.pairId=${id}`),
+    );
+    p.setConfig({ pair_id: id, show_equalizer: false });
     assert.doesNotMatch(flatten(p.render()), /sboom-equalizer/);
+    p.setConfig({ pair_id: id });
     assert.equal(p._browseOpen, true);
     const browse = Object.assign(api.create("browse"), {
       hass: api.hass,
