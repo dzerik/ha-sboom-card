@@ -1,6 +1,6 @@
 {
   "name": "ha-sboom-card",
-  "version": "0.3.0-beta.2",
+  "version": "0.3.0-beta.3",
   "description": "Компактная Lovelace-карточка плеера SberBoom для Home Assistant (no-build, Lit). Переиспользует компоненты и data-feed интеграции sboom_ha.",
   "private": true,
   "type": "module",
@@ -10,8 +10,9 @@
   "scripts": {
     "check": "node --check sboom-card.js",
     "test": "node --test tests/ui/*.test.mjs",
-    "lint": "prettier --check sboom-card.js tests/ui/*.test.mjs",
-    "format": "prettier --write sboom-card.js tests/ui/*.test.mjs"
+    "test:browser": "node tests/ui/catalogue.browser.mjs",
+    "lint": "prettier --check sboom-card.js tests/ui/*.mjs",
+    "format": "prettier --write sboom-card.js tests/ui/*.mjs"
   },
   "devDependencies": {
     "prettier": "^3"

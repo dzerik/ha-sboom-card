@@ -15,7 +15,7 @@
  *   type: custom:sboom-card
  *   entry_id: <config_entry колонки>   # либо pair_id подтверждённой пары
  *   mode: compact | full               # full = сразу с browse
- *   show_browse: true|false            # раскрыть drill-down поиск/очередь
+ *   show_browse: true|false            # по умолчанию открыт у пары и в full
  *   show_equalizer: true|false         # блок эквалайзера/настроек колонки (sberhome)
  */
 
@@ -34,7 +34,7 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.3.0-beta.2";
+const CARD_VERSION = "0.3.0-beta.3";
 const pairSupport =
   typeof SboomFeedBase.prototype.targetFields === "function" &&
   typeof SboomFeedBase.targetOptions === "function" &&
@@ -74,6 +74,10 @@ function targetKey(target) {
 function targetOptions(devices, pairs) {
   if (pairSupport) return SboomFeedBase.targetOptions(devices, pairs);
   return devices.map((d) => ({ ...d, label: d.name }));
+}
+
+function browseByDefault(config, pairId) {
+  return config.show_browse ?? (!!pairId || config.mode === "full");
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -147,6 +151,10 @@ class SboomCardEditor extends LitElement {
     const c = this._config || {};
     const options = targetOptions(this._devices, this._pairs);
     const selected = targetKey(c);
+    const pair =
+      !selected && pairSupport
+        ? SboomFeedBase.defaultTarget(this._devices, this._pairs)?.pair_id
+        : c.pair_id;
     return html`
       <div class="form">
         <label class="field">
@@ -190,10 +198,10 @@ class SboomCardEditor extends LitElement {
         <label class="field row">
           <input
             type="checkbox"
-            .checked=${c.show_browse ?? c.mode === "full"}
+            .checked=${browseByDefault(c, pair)}
             @change=${(e) => this._emit({ show_browse: e.target.checked })}
           />
-          <span class="lbl">Раскрыть каталог (поиск/очередь)</span>
+          <span class="lbl">Сразу открывать поиск, очередь и историю</span>
         </label>
 
         <label class="field row">
@@ -273,7 +281,7 @@ class SboomCard extends SboomFeedBase {
     return {
       _glow: { type: String },
       _picker: { type: Boolean },
-      _browseOpen: { type: Boolean },
+      _browseOverride: { state: true },
       _idle: { type: Boolean },
     };
   }
@@ -286,9 +294,8 @@ class SboomCard extends SboomFeedBase {
     this._supportsPairs = pairSupport;
     this._pairId = null;
     this._configured = false;
-    this._mode = "compact";
-    this._showBrowse = false;
-    this._browseOpen = false;
+    this._browseConfig = {};
+    this._browseOverride = null;
     this._idle = false; // после простоя транспорт+громкость сворачиваются
     this._idleTimer = null;
     this._wake = this._wake.bind(this);
@@ -412,24 +419,30 @@ class SboomCard extends SboomFeedBase {
     if (!config || typeof config !== "object") {
       throw new Error("sboom-card: некорректная конфигурация");
     }
-    this._mode = config.mode === "full" ? "full" : "compact";
-    this._showBrowse =
-      config.show_browse !== undefined
-        ? !!config.show_browse
-        : this._mode === "full";
-    this._browseOpen = this._showBrowse;
+    const target = configuredTarget(config);
+    const key = targetKey(config);
+    // Автовыбор может разрешиться в пару только после ответа sboom/devices.
+    // При повторном setConfig сохраняем сворачивание и ручной выбор в авторежиме.
+    const changed =
+      this._configTarget !== key ||
+      (target &&
+        key !== targetKey({ entry_id: this._entryId, pair_id: this._pairId }));
+    if (
+      changed ||
+      config.show_browse !== this._browseConfig.show_browse ||
+      config.mode !== this._browseConfig.mode
+    )
+      this._browseOverride = null;
+    this._configTarget = key;
+    this._browseConfig = { mode: config.mode, show_browse: config.show_browse };
     // Эквалайзер/настройки колонки (по умолчанию показываем — компонент сам
     // скрывается, если у колонки нет эквалайзера или sberhome не установлена).
     this._showEqualizer = config.show_equalizer !== false;
-    const target = configuredTarget(config);
-    const entryId = target?.entry_id || null;
-    const pairId = target?.pair_id || null;
-    const changed = entryId !== this._entryId || pairId !== this._pairId;
     if (changed) {
       this._teardownFeed();
       if (this._configured) this._onDeviceSelected();
-      this._entryId = entryId;
-      this._pairId = pairId;
+      this._entryId = target?.entry_id || null;
+      this._pairId = target?.pair_id || null;
       this._state = null;
       this._error = "";
     }
@@ -472,7 +485,6 @@ class SboomCard extends SboomFeedBase {
   }
 
   _onDeviceSelected(_entryId) {
-    this._browseOpen = false;
     this._glow = DEFAULT_GLOW;
     this._lastCover = null;
   }
@@ -502,6 +514,12 @@ class SboomCard extends SboomFeedBase {
 
   _selectDevice(entryId, pairId) {
     this._picker = false;
+    if (
+      (entryId || null) !== this._entryId ||
+      (pairId || null) !== this._pairId
+    ) {
+      this._browseOverride = null;
+    }
     if (pairSupport) return super._selectDevice(entryId, pairId);
     if (!entryId || pairId || entryId === this._entryId) return;
     this._teardownFeed();
@@ -524,8 +542,27 @@ class SboomCard extends SboomFeedBase {
     return d?.serial || null;
   }
 
+  get _browseOpen() {
+    return (
+      this._browseOverride ?? browseByDefault(this._browseConfig, this._pairId)
+    );
+  }
+
+  async _openMusic() {
+    if (!this._readyTarget?.pair_id) return;
+    if (!this._browseOpen) this._toggleBrowse();
+    await this.updateComplete;
+    const catalogue = this.shadowRoot?.querySelector(
+      "#catalogue.open .browse-inner",
+    );
+    if (!catalogue) return;
+    catalogue.scrollTop = 0;
+    catalogue.focus({ preventScroll: true });
+    catalogue.scrollIntoView({ block: "start", inline: "nearest" });
+  }
+
   _toggleBrowse() {
-    this._browseOpen = !this._browseOpen;
+    this._browseOverride = !this._browseOpen;
     // сообщить лейауту, что размер карточки изменился
     this.dispatchEvent(
       new CustomEvent("iron-resize", { bubbles: true, composed: true }),
@@ -546,6 +583,7 @@ class SboomCard extends SboomFeedBase {
         /* ── .root: несёт ambient-glow (inline --sb-glow) + объединяет карту, browse, toast ── */
         .root {
           display: block;
+          container-type: inline-size;
           transition: --sb-glow 0.6s ease;
         }
 
@@ -573,6 +611,24 @@ class SboomCard extends SboomFeedBase {
           box-shadow:
             0 26px 64px -24px rgba(0, 0, 0, 0.65),
             inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+        }
+
+        .stage.pair {
+          aspect-ratio: auto;
+          padding-top: 72px;
+          min-height: 340px;
+          max-height: none;
+        }
+        .stage.pair sboom-controls {
+          max-height: none;
+          overflow: visible;
+        }
+        .stage.pair .glass {
+          background: linear-gradient(
+            to top,
+            rgba(8, 8, 12, 0.8),
+            rgba(8, 8, 12, 0.55)
+          );
         }
 
         /* ── .art (z0): обложка cover / фолбэк-градиент glow-soft+elev ── */
@@ -748,6 +804,54 @@ class SboomCard extends SboomFeedBase {
           outline: 2px solid #fff;
           outline-offset: 2px;
         }
+        .music {
+          display: inline-flex;
+          border-radius: 999px;
+          background: rgba(8, 8, 12, 0.62);
+        }
+        .music button {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          min-height: 44px;
+          min-width: 44px;
+          border: 0;
+          border-radius: inherit;
+          background: transparent;
+          color: white;
+          cursor: pointer;
+          font: inherit;
+          font-size: 13px;
+          font-weight: 600;
+        }
+        .music button:hover,
+        .music button:focus-visible {
+          background: rgba(255, 255, 255, 0.16);
+        }
+        .music .collapse {
+          border-left: 1px solid rgba(255, 255, 255, 0.28);
+          border-radius: 0 999px 999px 0;
+        }
+        .music .collapse[aria-expanded="true"] svg {
+          transform: rotate(180deg);
+        }
+        @container (max-width: 460px) {
+          .stage.pair .version {
+            display: none;
+          }
+          .stage.pair .head {
+            padding-inline: 10px;
+            gap: 6px;
+          }
+        }
+        @container (max-width: 360px) {
+          .stage.pair .brand {
+            padding-inline: 8px;
+            gap: 5px;
+            font-size: 13px;
+          }
+        }
         .version {
           font-family: var(--sb-mono);
           font-size: 11px;
@@ -835,7 +939,11 @@ class SboomCard extends SboomFeedBase {
           opacity: 1;
           margin-top: 10px;
         }
+        .browse-panel.pair {
+          transition: none;
+        }
         .browse-inner {
+          scroll-margin-top: calc(var(--header-height, 56px) + 10px);
           border: 1px solid var(--sb-line);
           border-radius: var(--sb-radius);
           background:
@@ -844,7 +952,7 @@ class SboomCard extends SboomFeedBase {
               var(--sb-glow-soft),
               transparent 55%
             ),
-            rgba(20, 20, 26, 0.72);
+            var(--sb-elev);
           backdrop-filter: blur(18px) saturate(1.4);
           -webkit-backdrop-filter: blur(18px) saturate(1.4);
           box-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.6);
@@ -913,7 +1021,7 @@ class SboomCard extends SboomFeedBase {
       >
         <!-- immersive-карта: обложка-фон + вуаль + фрост-стекло снизу -->
         <div
-          class="stage ${this._idle ? "idle" : ""}"
+          class="stage ${this._pairId ? "pair" : this._idle ? "idle" : ""}"
           @command-done=${this._fetchState}
           @pointermove=${this._wake}
           @pointerdown=${this._wake}
@@ -961,14 +1069,62 @@ class SboomCard extends SboomFeedBase {
             </div>
 
             <div class="head-right">
-              <button
-                class="browse-btn"
-                ?disabled=${!ready}
-                aria-pressed=${String(this._browseOpen)}
-                @click=${this._toggleBrowse}
-              >
-                ${this._browseOpen ? "Свернуть" : "Каталог"}
-              </button>
+              ${
+                this._pairId
+                  ? html`<div class="music">
+                      <button
+                        class="browse-btn"
+                        aria-controls="catalogue"
+                        aria-label="Выбрать музыку, поиск, очередь и история"
+                        title="Выбрать музыку"
+                        ?disabled=${!ready}
+                        @click=${this._openMusic}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          aria-hidden="true"
+                        >
+                          <circle cx="10" cy="10" r="7"></circle>
+                          <path d="M15 15l6 6"></path>
+                        </svg>
+                        Музыка
+                      </button>
+                      <button
+                        class="collapse"
+                        aria-controls="catalogue"
+                        aria-label=${this._browseOpen ? "Свернуть каталог" : "Развернуть каталог"}
+                        title=${this._browseOpen ? "Свернуть каталог" : "Развернуть каталог"}
+                        aria-expanded=${String(!!ready && this._browseOpen)}
+                        ?disabled=${!ready}
+                        @click=${this._toggleBrowse}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          aria-hidden="true"
+                        >
+                          <path d="m5 9 7 7 7-7"></path>
+                        </svg>
+                      </button>
+                    </div>`
+                  : html`<button
+                      class="browse-btn"
+                      ?disabled=${!ready}
+                      aria-pressed=${String(this._browseOpen)}
+                      @click=${this._toggleBrowse}
+                    >
+                      ${this._browseOpen ? "Свернуть" : "Каталог"}
+                    </button>`
+              }
               <span class="version">v${CARD_VERSION}</span>
             </div>
           </div>
@@ -1013,8 +1169,16 @@ class SboomCard extends SboomFeedBase {
         }
 
         <!-- browse: collapsible фрост-панель под immersive-картой -->
-        <div class="browse-panel ${this._browseOpen ? "open" : ""}">
-          <div class="browse-inner">
+        <div
+          id="catalogue"
+          class="browse-panel ${this._pairId ? "pair" : ""} ${this._browseOpen && ready ? "open" : ""}"
+        >
+          <div
+            class="browse-inner"
+            role="region"
+            aria-label="Поиск, очередь и история"
+            tabindex="-1"
+          >
             ${
               this._browseOpen && ready
                 ? html`<sboom-browse

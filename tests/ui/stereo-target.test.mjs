@@ -258,7 +258,7 @@ test(
     assert.equal(p._serial, null);
     assert.equal(l._serial, "123");
     assert.doesNotMatch(flatten(p.render()), /sboom-equalizer/);
-    p._browseOpen = true;
+    assert.equal(p._browseOpen, true);
     const browse = Object.assign(api.create("browse"), {
       hass: api.hass,
       pairId: p._pairId,
@@ -357,7 +357,7 @@ test("Missing stereo module leaves the blocked reason visible in compact idle", 
   assert.match(flatten(card.render()), /Нет свежего состояния/);
   assert.doesNotMatch(flatten(card.render()), /sboom-equalizer/);
   card._state = null;
-  card._browseOpen = true;
+  assert.equal(card._browseOpen, true);
   assert.doesNotMatch(flatten(card.render()), /sboom-controls|sboom-browse/);
 });
 
@@ -496,3 +496,87 @@ test("Legacy polling revalidates the same entry before each read and stops on di
   assert.equal(card._state, null);
   assert.equal(api.timers.size, 0);
 });
+
+test("Pair catalogue defaults to open, including idle, and manual collapse survives state updates", async () => {
+  const { Card } = fixture();
+  const card = new Card();
+  card.setConfig({ pair_id: id, mode: "compact" });
+  card._state = state;
+  card._idle = true;
+  assert.equal(card._browseOpen, true);
+  assert.match(flatten(card.render()), /Музыка/);
+  assert.match(flatten(card.render()), /sboom-browse/);
+  assert.doesNotMatch(flatten(card.render()), /class="stage idle/);
+  card._toggleBrowse();
+  card._onStateApplied(state);
+  card.setConfig({ pair_id: id, mode: "compact" });
+  assert.equal(card._browseOpen, false);
+  assert.doesNotMatch(flatten(card.render()), /sboom-browse/);
+  await card._openMusic();
+  await card._openMusic();
+  assert.equal(card._browseOpen, true);
+  assert.match(flatten(card.render()), /sboom-browse/);
+  assert.equal(card._pairId, id);
+});
+
+test("Explicit show_browse wins over pair default and mode in YAML and editor", () => {
+  const { Card, Editor } = fixture();
+  const card = new Card();
+  const editor = new Editor();
+  const configs = [
+    [{ pair_id: id }, true],
+    [{ pair_id: id, mode: "full", show_browse: false }, false],
+    [{ pair_id: id, show_browse: true }, true],
+    [{ entry_id: "L", mode: "compact" }, false],
+    [{ entry_id: "L", mode: "full" }, true],
+    [{ entry_id: "L", show_browse: false }, false],
+  ];
+  for (const [config, open] of configs) {
+    card.setConfig(config);
+    assert.equal(card._browseOpen, open);
+    editor.setConfig(config);
+    const template = editor.render();
+    const index = template.strings.findIndex((str) =>
+      str.endsWith(".checked="),
+    );
+    assert.equal(template.values[index], open);
+  }
+});
+
+test(
+  "Automatic selection and picker switch the catalogue to the active pair",
+  { skip: !www },
+  async () => {
+    const api = fixture({ www });
+    const card = new api.Card();
+    card.hass = api.hass;
+    card.setConfig({});
+    card.connectedCallback();
+    await tick();
+    api.subscriptions.at(-1).cb(state);
+    assert.equal(card._browseOpen, true);
+    card._selectDevice("L");
+    await tick();
+    api.subscriptions.at(-1).cb({ track: null });
+    assert.equal(card._browseOpen, false);
+    card._selectDevice(null, id);
+    await tick();
+    api.subscriptions.at(-1).cb(state);
+    assert.equal(card._browseOpen, true);
+    card._toggleBrowse();
+    api.subscriptions.at(-1).cb({ topology_changed: true });
+    await tick();
+    api.subscriptions.at(-1).cb(state);
+    assert.equal(card._browseOpen, false);
+    card.setConfig({ show_browse: false });
+    assert.equal(card._pairId, id);
+    await card._openMusic();
+    assert.equal(card._browseOpen, true);
+    card._selectDevice("R");
+    await tick();
+    card._selectDevice(null, id);
+    await tick();
+    assert.equal(card._browseOpen, false);
+    card.disconnectedCallback();
+  },
+);
