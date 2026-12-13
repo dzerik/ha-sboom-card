@@ -34,7 +34,7 @@ import { SboomFeedBase } from "/sboom_panel/components/sboom-feed-base.js";
 import { tokens } from "/sboom_panel/components/sboom-tokens.css.js";
 
 const DEFAULT_GLOW = "#7C5CFF";
-const CARD_VERSION = "0.3.0-beta.1";
+const CARD_VERSION = "0.3.0-beta.2";
 const pairSupport =
   typeof SboomFeedBase.prototype.targetFields === "function" &&
   typeof SboomFeedBase.targetOptions === "function" &&
@@ -315,7 +315,8 @@ class SboomCard extends SboomFeedBase {
     }, 10000);
   }
 
-  // В старом feed нет pair_id. Его автовыбор вызвал бы команду первой колонке.
+  // Старый feed не отменяет незавершённую подписку после смены адресата.
+  // На нём раз в 5 с проверяем состав и читаем только явный entry_id.
   async _ensureFeed() {
     if (!this._configured) return;
     if (pairSupport) return super._ensureFeed();
@@ -326,46 +327,84 @@ class SboomCard extends SboomFeedBase {
     }
     if (
       !this.hass ||
-      this._checkingDevices ||
+      this._legacyPending ||
       this._legacyRetry ||
       this.isConnected === false
     )
       return;
-    if (!this._devicesLoaded) {
-      const check = (this._checkingDevices = {});
-      try {
-        const res = await this.hass.callWS({ type: "sboom/devices" });
-        if (this._checkingDevices !== check) return;
-        this._devices = res?.devices || [];
-        this._entryId ||= this._devices[0]?.entry_id;
-        if (
-          !this._entryId ||
-          !this._devices.some((d) => d.entry_id === this._entryId)
-        ) {
-          throw new Error("Колонка недоступна");
-        }
-        this._devicesLoaded = true;
-      } catch (error) {
-        if (this._checkingDevices !== check) return;
-        this._error = error.message || String(error);
+    const pending = (this._legacyPending = {});
+    try {
+      const result = await this.hass.callWS({ type: "sboom/devices" });
+      if (this._legacyPending !== pending) return;
+      this._devices = result?.devices || [];
+      this._entryId ||= this._devices[0]?.entry_id;
+      const entry = this._entryId;
+      if (
+        typeof entry !== "string" ||
+        !entry.trim() ||
+        !this._devices.some((d) => d.entry_id === entry)
+      ) {
+        throw new Error("Колонка недоступна");
+      }
+      const state = await this.hass.callWS({
+        type: "sboom/state",
+        entry_id: entry,
+      });
+      if (this._legacyPending !== pending) return;
+      if (!state || state.pair_id || state.terminated)
+        throw new Error("Колонка недоступна");
+      this._state = state;
+      this._error = "";
+      this._onStateApplied(state);
+    } catch (error) {
+      if (this._legacyPending !== pending) return;
+      this._state = null;
+      this._error = error.message || String(error);
+    } finally {
+      if (this._legacyPending === pending) {
+        this._legacyPending = null;
         this._legacyRetry = setTimeout(() => {
           this._legacyRetry = null;
           this._ensureFeed();
         }, 5000);
-        return;
-      } finally {
-        if (this._checkingDevices === check) this._checkingDevices = null;
       }
     }
-    return super._ensureFeed();
   }
 
   _teardownFeed() {
+    if (pairSupport) return super._teardownFeed();
     clearTimeout(this._legacyRetry);
     this._legacyRetry = null;
-    this._checkingDevices = null;
-    this._devicesLoaded = false;
-    super._teardownFeed();
+    this._legacyPending = null;
+    this._state = null;
+  }
+
+  get _readyTarget() {
+    if (!this._state) return null;
+    if (pairSupport) return this.targetFields();
+    return !this._pairId &&
+      this._entryId &&
+      this._devices.some((d) => d.entry_id === this._entryId)
+      ? { entry_id: this._entryId }
+      : null;
+  }
+
+  _onSeek(event) {
+    if (
+      this.isConnected === false ||
+      this._pairId ||
+      !this._readyTarget?.entry_id
+    )
+      return;
+    return super._onSeek(event);
+  }
+
+  _fetchState() {
+    if (pairSupport) return super._fetchState();
+    if (!this._readyTarget?.entry_id) return;
+    clearTimeout(this._legacyRetry);
+    this._legacyRetry = null;
+    return this._ensureFeed();
   }
 
   // ── Lovelace card API ──────────────────────────────────────────────────
@@ -463,7 +502,14 @@ class SboomCard extends SboomFeedBase {
 
   _selectDevice(entryId, pairId) {
     this._picker = false;
-    super._selectDevice(entryId, pairId);
+    if (pairSupport) return super._selectDevice(entryId, pairId);
+    if (!entryId || pairId || entryId === this._entryId) return;
+    this._teardownFeed();
+    this._pairId = null;
+    this._entryId = entryId;
+    this._error = "";
+    this._onDeviceSelected(entryId);
+    this._ensureFeed();
   }
 
   get _deviceName() {
@@ -857,9 +903,7 @@ class SboomCard extends SboomFeedBase {
     const multi =
       targets.length > 1 ||
       (targets.length && !targets.some((d) => targetKey(d) === selected));
-    const ready =
-      this._state &&
-      (pairSupport ? this.targetFields() : !this._pairId && this._entryId);
+    const ready = this._readyTarget;
     const stereo = this._state?.stereo;
     return html`
       <div

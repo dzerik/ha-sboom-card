@@ -54,11 +54,23 @@ function fixture({ legacy = false, www } = {}) {
     }
     _teardownFeed() {}
     async _ensureFeed() {
-      if (this.hass)
-        await this.hass.callWS({
-          type: "sboom/state",
-          entry_id: this._entryId,
-        });
+      if (!this.hass) return;
+      this._unsub = await this.hass.connection.subscribeMessage(
+        (state) => this._applyState(state),
+        { type: "sboom/subscribe", entry_id: this._entryId },
+      );
+    }
+    _applyState(state) {
+      this._state = state;
+      this._error = "";
+    }
+    async _onSeek(e) {
+      await this.hass.callWS({
+        type: "sboom/command",
+        action: "seek",
+        value: Math.round(e.detail.value),
+        entry_id: this._entryId,
+      });
     }
     _selectDevice(entry) {
       this._entryId = entry;
@@ -105,14 +117,9 @@ function fixture({ legacy = false, www } = {}) {
       .replace(/^const _historyVersion = .*;\s*$/gm, "")
       .replace(/^await import\(.*;\s*$/gm, "");
   if (www) {
-    for (const name of [
-      "target",
-      "feed-base",
-      "controls",
-      "browse",
-      "history",
-      "stereo",
-    ]) {
+    for (const name of legacy
+      ? ["feed-base"]
+      : ["target", "feed-base", "controls", "browse", "history", "stereo"]) {
       const source = readFileSync(
         www + "/components/sboom-" + name + ".js",
         "utf8",
@@ -378,4 +385,114 @@ test("Legacy feed throttles unavailable-target retries and cancels them on disco
   assert.equal(calls.length, 1);
   card.disconnectedCallback();
   assert.equal(timers.size, 0);
+});
+
+for (const [label, directory] of [
+  ["legacy fixture", null],
+  ["installed legacy feed", process.env.SBOOM_LEGACY_WWW],
+]) {
+  test(
+    label +
+      ": late R response cannot replace a saved pair or seek on another device",
+    { skip: directory === undefined },
+    async () => {
+      const api = fixture({ legacy: true, www: directory });
+      const card = new api.Card();
+      let oldSubscription, releaseSubscription, releaseState;
+      api.hass.connection.subscribeMessage = (cb, msg) =>
+        new Promise((resolve) => {
+          oldSubscription = { cb, msg };
+          releaseSubscription = () => resolve(() => {});
+        });
+      const call = api.hass.callWS;
+      api.hass.callWS = async (msg) => {
+        if (msg.type === "sboom/state" && msg.entry_id === "R") {
+          api.calls.push({ ...msg });
+          return new Promise((resolve) => {
+            releaseState = resolve;
+          });
+        }
+        return call(msg);
+      };
+      card.setConfig({ entry_id: "R" });
+      card.hass = api.hass;
+      card.connectedCallback();
+      await tick();
+      assert.ok(oldSubscription || releaseState);
+      const seek = { detail: { value: 13 } };
+      await card._onSeek(seek);
+      card.setConfig({ pair_id: id });
+      const stale = { connected: true, track };
+      oldSubscription?.cb(stale);
+      releaseSubscription?.();
+      releaseState?.(stale);
+      await tick();
+      await card._onSeek(seek);
+      await card._fetchState();
+      assert.equal(card._state, null);
+      assert.match(flatten(card.render()), /Обновите SBoom/);
+      assert.doesNotMatch(
+        flatten(card.render()),
+        /sboom-controls|sboom-browse/,
+      );
+      assert.deepEqual(api.calls, [
+        { type: "sboom/devices" },
+        { type: "sboom/state", entry_id: "R" },
+      ]);
+      assert.equal(oldSubscription, undefined);
+      card._selectDevice("L");
+      await tick();
+      assert.equal(card._pairId, null);
+      assert.equal(card._entryId, "L");
+      assert.equal(card._error, "");
+      await card._onSeek(seek);
+      assert.deepEqual(api.calls.at(-1), {
+        type: "sboom/command",
+        action: "seek",
+        value: 13,
+        entry_id: "L",
+      });
+      card.disconnectedCallback();
+      assert.equal(api.timers.size, 0);
+    },
+  );
+}
+
+test("Legacy polling revalidates the same entry before each read and stops on disconnect", async () => {
+  const api = fixture({ legacy: true });
+  const card = new api.Card();
+  card.setConfig({ entry_id: "R" });
+  card.hass = api.hass;
+  card.connectedCallback();
+  await tick();
+  const advance = async () => {
+    for (const timer of [...api.timers]) {
+      api.timers.delete(timer);
+      timer();
+    }
+    await tick();
+  };
+  assert.equal(card._state.success, true);
+  api.calls.length = 0;
+  api.devices = { devices: [devices[0]] };
+  await advance();
+  assert.equal(card._state, null);
+  assert.match(card._error, /Колонка недоступна/);
+  assert.deepEqual(api.calls, [{ type: "sboom/devices" }]);
+  api.devices = { devices };
+  await advance();
+  assert.deepEqual(api.calls.at(-1), { type: "sboom/state", entry_id: "R" });
+  let release;
+  api.hass.callWS = async (msg) =>
+    msg.type === "sboom/devices"
+      ? api.devices
+      : new Promise((resolve) => {
+          release = resolve;
+        });
+  await advance();
+  card.disconnectedCallback();
+  release({ track });
+  await tick();
+  assert.equal(card._state, null);
+  assert.equal(api.timers.size, 0);
 });
